@@ -9,7 +9,7 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <meta name="apple-mobile-web-app-title" content="Catlendar">
 <meta name="theme-color" content="#9aab60">
-<script>window.APP_BUILD='v66.5-2026-10-27';</script><!-- 🔄 版本戳：上線版靠它偵測新版本（每次改版要一起改） -->
+<script>window.APP_BUILD='v67-2026-11-03';</script><!-- 🔄 版本戳：上線版靠它偵測新版本（每次改版要一起改） -->
 <title>Catlendar — 可憐上班族的貓貓日曆 🐾</title>
 <!-- 2026-08-07 v41：全站排版打磨——表單標籤化／次要按鈕滑過才亮／追蹤卡表格設定收納 -->
 <!-- 2026-08-08 v42：可用性體檢——對比度全面達標（--on-accent/--on-red/--on-green 深色主題自動深字、淺色門檻4.8、accent對soft底驗證）、提示字級12px、術語統一（點名→追蹤）、新用戶導覽補齊 diary 預設關閉 -->
@@ -8326,6 +8326,9 @@ const GUIDE_SECTIONS=[
   +'打字時快捷鍵自動失效，不會誤觸。⚙️ 設定可整組關閉。'},
  {id:'data', isNew:true, t:'💾 備份與資料安全（含雲端同步換通行碼）', h:
   '資料全部存在<b>這台電腦的瀏覽器</b>（localStorage），不上傳、不需要帳號。也因此：<br><br>'
+  +'<b>☁️ 雲端同步（v67 起兩種）</b>：<b>這個網站</b>＝從 Cloudflare 版網址開（輸站台密碼登入）時，資料存在網站自己的資料庫，不用網址、不用通行碼，換裝置只要開網址輸密碼；'
+  +'<b>個人 Google</b>＝從 GitHub Pages 或檔案開時，沿用自己部署的同步小幫手（下面的換通行碼教學是給這一種）。兩種都是：打開自動拉、改完 3 秒自動推、分頁回前景也檢查、兩台同時改會先合併再推（不互蓋）、套用雲端前自動留快照、打字中先不換資料。'
+  +'從舊版搬到 Cloudflare 版：⚙️ 設定 → 📦 雲端同步搬家 貼舊的網址＋通行碼 → 拉過來合併（舊站與舊雲端檔不會被動到）。<br><br>'
   +'1️⃣ <b>請定期按最下面的「📤 匯出備份」</b>——存成 JSON 檔就萬無一失，換電腦也是靠它搬家。<br>'
   +'2️⃣ 每天第一次開啟會自動留 🕒 快照（最多 5 份），手滑刪錯東西可以在 ⚙️ 設定還原。<br>'
   +'3️⃣ 要把工具分享給同事：直接把 HTML 檔傳給對方就好，<b>檔案本身不含你的任何資料</b>。<br>'
@@ -11624,8 +11627,8 @@ function showCatMenu(){
     const el=document.getElementById('input'); if (el) el.focus(); });
   mk('☁️ 推上雲端', async()=>{
     hideCatMenu();
-    if (!syncCfg.url||!syncCfg.token){
-      catSay('還沒設定雲端同步喵～去 ⚙️ 設定 → ☁️ 雲端同步 貼網址和通行碼',4000,'alarmed');
+    if (!syncBackend()){
+      catSay('還沒設定雲端同步喵～去 ⚙️ 設定 → ☁️ 雲端同步',4000,'alarmed');
       return;
     }
     catSay('☁️ 推送中…',1600);
@@ -11634,8 +11637,8 @@ function showCatMenu(){
   });
   mk('⬇ 用雲端覆蓋本機', ()=>{
     hideCatMenu();
-    if (!syncCfg.url||!syncCfg.token){
-      catSay('還沒設定雲端同步喵～去 ⚙️ 設定 → ☁️ 雲端同步 貼網址和通行碼',4000,'alarmed');
+    if (!syncBackend()){
+      catSay('還沒設定雲端同步喵～去 ⚙️ 設定 → ☁️ 雲端同步',4000,'alarmed');
       return;
     }
     catSay('⬇ 下載雲端資料中…（會先自動留快照）',2400);
@@ -11789,50 +11792,173 @@ document.body.addEventListener('keydown',e=>{
   }
 });
 
-/* ───────── ☁️ 個人雲端同步（Google Apps Script 版）───────── */
+/* ───────── ☁️ 雲端同步 v67（2026-11-03）：兩種後端、一個引擎 ─────────
+   後端 A「這個網站」：從 Cloudflare Pages 開（站台密碼登入）時，同站 /api/sync 把整包存進 D1；不用網址、不用通行碼。
+   後端 B「個人 Google」：從 GitHub Pages／檔案開時，沿用 v20 起的 GAS 同步小幫手（同事自己裝的那套，協定不變）。
+   共用引擎：
+   - 推之前帶「我上次看到的雲端版本 seen」；雲端已被別台改過 → 先合併（同 id 取本機、只在一邊的保留）再推，兩台不互蓋。
+   - 開站／分頁回前景／手機喚醒／重新連線時自動檢查雲端，有新的才套用；套用前自動留快照；打字中先不套、打完再接上。
+   - 20 秒逾時＋503／429 重試 3 次（抄交接工作站 store.js）；套用雲端改成局部重畫，不整頁 reload。 */
 const SYNC_KEY='taskInbox.sync';
-let syncCfg={url:'', token:'', auto:true, lastAt:0};
-try{ const s=JSON.parse(localStorage.getItem(SYNC_KEY)); if(s&&s.url!==undefined) syncCfg=Object.assign(syncCfg,s); }catch(e){}
+let syncCfg={url:'', token:'', auto:true, lastAt:0, seen:-1, dirty:false};   // 個人 Google 版（seen=-1＝升級前的舊設定，第一次拉用 lastAt 判斷）
+try{ const s=JSON.parse(localStorage.getItem(SYNC_KEY)); if(s&&s.url!==undefined){ if(s.seen===undefined&&!s.lastAt) s.seen=0; syncCfg=Object.assign(syncCfg,s); } }catch(e){}
 function saveSyncCfg(){ localStorage.setItem(SYNC_KEY, JSON.stringify(syncCfg)); }
-let syncBusy=false, syncTimer=null;
+const SITE_KEY='taskInbox.siteSync';
+let siteCfg={on:null, auto:true, lastAt:0, seen:0, dirty:false};   // 這個網站版；on：null＝還沒探測、true＝這站有 /api/sync
+try{ const s=JSON.parse(localStorage.getItem(SITE_KEY)); if(s) siteCfg=Object.assign(siteCfg,s); }catch(e){}
+function saveSiteCfg(){ localStorage.setItem(SITE_KEY, JSON.stringify(siteCfg)); }
+const SITE_API='/api/sync';
+let syncBusy=false, syncTimer=null, syncApplying=false, syncPendingRemote=null, syncLastPull=0;
+
 function syncStatus(msg, ok){
   const el=document.getElementById('syncStatus');
   if (el){ el.textContent=msg; el.style.color= ok===false?'var(--red)': ok?'var(--green)':'var(--sub)'; }
 }
-async function syncCall(body){
-  const res=await fetch(syncCfg.url,{method:'POST', body:JSON.stringify(Object.assign({token:syncCfg.token},body))});
-  return await res.json();
+function syncTime(){ return new Date().toLocaleTimeString('zh-Hant'); }
+class SyncLoginError extends Error{ constructor(){ super('login'); this.code='login'; } }
+// 共用：逾時 20 秒；503／429／5xx 最多重試 3 次（GAS 與 Cloudflare 都偶爾會這樣）
+async function syncFetch(url, opt, tries){
+  tries=tries||3;
+  for (let attempt=1;;attempt++){
+    const ac=new AbortController(); const timer=setTimeout(()=>ac.abort(), 20000);
+    try{
+      const res=await fetch(url, Object.assign({signal:ac.signal}, opt||{}));
+      if ((res.status===503||res.status===429||res.status>=500) && attempt<tries){ await new Promise(r=>setTimeout(r, 800*attempt)); continue; }
+      return res;
+    }catch(e){
+      if (e && e.name==='AbortError') throw e;
+      if (attempt<tries){ await new Promise(r=>setTimeout(r, 800*attempt)); continue; }
+      throw e;
+    }finally{ clearTimeout(timer); }
+  }
 }
+function syncErrMsg(e, verb){
+  if (e && e.code==='login') return '⚠️ 登入已過期，請重新整理頁面、輸入站台密碼後再'+verb;
+  if (e && e.name==='AbortError') return '⚠️ 雲端 20 秒沒回應，等一下會再'+verb;
+  return '⚠️ 連不上雲端（離線中也沒關係，之後會再'+verb+'）';
+}
+// ── 後端 A：這個網站（Cloudflare Pages Functions ＋ D1）
+const siteBackend={
+  name:'這個網站',
+  ready(){ return siteCfg.on===true; },
+  async get(){
+    const res=await syncFetch(SITE_API, {method:'GET', cache:'no-store'});
+    if (res.status===401) throw new SyncLoginError();
+    const j=await res.json(); if (!j.ok) throw new Error(j.err||'讀取失敗');
+    return {updated:j.updated||0, data:j.data||null};
+  },
+  async put(data, base){
+    const res=await syncFetch(SITE_API, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({data, base:base||0})});
+    if (res.status===401) throw new SyncLoginError();
+    const j=await res.json();
+    if (res.status===409 || j.conflict) return {conflict:true, updated:j.updated||0, data:j.data||null};
+    if (!j.ok) throw new Error(j.err||'寫入失敗');
+    return {ok:true, updated:j.updated};
+  }
+};
+// ── 後端 B：個人 Google（GAS 同步小幫手，協定 push／pull 不變）
+const gasBackend={
+  name:'個人 Google',
+  ready(){ return !!(syncCfg.url&&syncCfg.token); },
+  async call(body){
+    const res=await syncFetch(syncCfg.url, {method:'POST', body:JSON.stringify(Object.assign({token:syncCfg.token},body))});
+    return await res.json();
+  },
+  async get(){
+    const r=await this.call({action:'pull'});
+    if (!r.ok) throw new Error(r.err||'拉取失敗');
+    if (!r.data) return {updated:0, data:null};
+    const d=JSON.parse(r.data);
+    return {updated:d.syncStamp||r.updated||0, data:d};
+  },
+  async put(data, base){
+    const cur=await this.get();   // GAS 沒有版本檢查，前端自己先看一眼
+    if (cur.data && cur.updated!==(base||0)) return {conflict:true, updated:cur.updated, data:cur.data};
+    const stamp=Date.now();
+    const r=await this.call({action:'push', data:JSON.stringify(Object.assign({}, data, {syncStamp:stamp}))});
+    if (!r.ok) throw new Error(r.err||'推送失敗');
+    return {ok:true, updated:stamp};
+  }
+};
+function syncBackend(){ if (siteCfg.on===true) return siteBackend; return gasBackend.ready()? gasBackend : null; }
+function syncState(){ return siteCfg.on===true ? siteCfg : syncCfg; }
+function syncSaveState(){ if (siteCfg.on===true) saveSiteCfg(); else saveSyncCfg(); }
+function syncLocalHasData(){ const p=buildBackup(); return SNAP_DATA_KEYS.some(k=>((p[k]||[]).length||0)>0); }
+
 async function syncPush(){
-  if (!syncCfg.url||!syncCfg.token||syncBusy) return false;
+  const be=syncBackend(); if (!be||syncBusy) return false;
+  const st=syncState();
   syncBusy=true; syncStatus('⬆ 同步中…');
   let ok=false;   // 回傳成敗：貓咪選單的「☁️ 推上雲端」要照這個回話
   try{
-    const payload=JSON.stringify(Object.assign(buildBackup(),{syncStamp:Date.now()}));
-    const r=await syncCall({action:'push', data:payload});
-    if (r.ok){ syncCfg.lastAt=Date.now(); saveSyncCfg(); syncStatus('✅ 已同步到雲端　'+new Date().toLocaleTimeString('zh-Hant'),true); ok=true; }
-    else syncStatus('⚠️ 推送失敗：'+(r.err||'未知錯誤'),false);
-  }catch(e){ syncStatus('⚠️ 連不上雲端（離線中也沒關係，之後會再推）',false); }
+    for (let i=0;i<3;i++){
+      const r=await be.put(buildBackup(), st.seen>0?st.seen:0);
+      if (r.conflict){ syncMergeRemote(r.data); st.seen=r.updated; syncSaveState(); continue; }   // 別台推過：合併（本機優先）後再推一次
+      st.seen=r.updated; st.lastAt=Date.now(); st.dirty=false; syncSaveState();
+      syncStatus('✅ 已同步到雲端　'+syncTime(), true); ok=true; break;
+    }
+    if (!ok) syncStatus('⚠️ 雲端一直在變動，等一下會再推', false);
+  }catch(e){ syncStatus(syncErrMsg(e,'推'), false); }
   syncBusy=false;
   return ok;
 }
 function queueSyncPush(){
-  if (!syncCfg.url||!syncCfg.auto) return;
+  if (syncApplying) return;                       // 正在套用雲端資料造成的儲存，不算本機改動
+  const be=syncBackend(); if (!be) return;
+  const st=syncState(); st.dirty=true; syncSaveState();
+  if (!st.auto) return;
   clearTimeout(syncTimer);
   syncTimer=setTimeout(syncPush, 3000);   // 停手 3 秒才推，避免連續操作狂送
 }
+function syncTyping(){   // 游標停在有字的輸入框才算「打字中」（桌機加完任務焦點會留在輸入框，空的不該擋同步）
+  const a=document.activeElement; if (!a) return false;
+  if (!(a.tagName==='INPUT'||a.tagName==='TEXTAREA'||a.isContentEditable)) return false;
+  if (a.tagName==='INPUT' && !/^(text|search|url|email|tel|number|password|)$/.test(a.type||'')) return false;
+  return ((a.value!==undefined?a.value:a.textContent)||'').trim()!=='';
+}
 async function syncPullApply(force){
-  if (!syncCfg.url||!syncCfg.token) return;
-  syncStatus('⬇ 檢查雲端…');
+  const be=syncBackend(); if (!be||syncBusy) return;
+  const st=syncState();
+  if (!force && Date.now()-syncLastPull<15000) return;   // 回前景太頻繁就略過
+  syncLastPull=Date.now();
+  syncBusy=true; syncStatus('⬇ 檢查雲端…');
   try{
-    const r=await syncCall({action:'pull'});
-    if (!r.ok){ syncStatus('⚠️ '+(r.err||'拉取失敗'),false); return; }
-    if (!r.data){ syncStatus('雲端還沒有資料；你做任何修改就會自動推上去'); return; }
-    const d=JSON.parse(r.data);
-    if (!force && !((d.syncStamp||r.updated||0) > syncCfg.lastAt)){
-      syncStatus('✅ 已是最新　'+new Date().toLocaleTimeString('zh-Hant'),true); return;
-    }
-    takeSnapshot(false);   // 套用雲端資料前自動留快照，隨時可還原
+    const r=await be.get();
+    if (!r.data){
+      syncStatus('雲端還沒有資料；你做任何修改就會自動推上去');
+      if (syncLocalHasData() && st.auto){ syncBusy=false; await syncPush(); return; }   // 新站第一次：本機有資料就直接推上去
+    } else if (st.seen===-1 && !force && r.updated<=st.lastAt){   // 升級前的舊設定：雲端沒比我上次同步新，接上版本號就好
+      st.seen=r.updated; syncSaveState(); syncStatus('✅ 已是最新　'+syncTime(), true);
+    } else if (force || r.updated!==st.seen){
+      if (!force && st.dirty){   // 我有還沒推的改動，雲端也變了 → 合併再推，誰都不蓋誰
+        syncMergeRemote(r.data); st.seen=r.updated; syncSaveState();
+        syncBusy=false; await syncPush(); return;
+      }
+      if (!force && syncTyping()){   // 打字中先不換資料，打完再接上
+        syncPendingRemote={data:r.data, updated:r.updated};
+        syncStatus('⬇ 另一台有更新，等你打完字就接上');
+      } else {
+        syncApplyRemote(r.data);
+        st.seen=r.updated; st.lastAt=Date.now(); st.dirty=false; syncSaveState();
+        syncStatus('✅ 已接上雲端最新　'+syncTime(), true);
+      }
+    } else syncStatus('✅ 已是最新　'+syncTime(), true);
+  }catch(e){ syncStatus(syncErrMsg(e,'拉'), false); }
+  syncBusy=false;
+}
+function syncApplyPending(){
+  if (!syncPendingRemote || syncTyping()) return;
+  const p=syncPendingRemote; syncPendingRemote=null;
+  const st=syncState();
+  if (st.dirty){ syncMergeRemote(p.data); st.seen=p.updated; syncSaveState(); syncPush(); return; }
+  syncApplyRemote(p.data); st.seen=p.updated; st.lastAt=Date.now(); syncSaveState();
+  syncStatus('✅ 已接上雲端最新　'+syncTime(), true);
+}
+// 雲端整包取代本機（先留快照），然後各模組重新載入、重畫——不整頁 reload
+function syncApplyRemote(d){
+  takeSnapshot(false);
+  syncApplying=true;
+  try{
     localStorage.setItem('taskInbox.v1', JSON.stringify(d.tasks||[]));
     localStorage.setItem('taskInbox.rosters', JSON.stringify(d.rosters||[]));
     localStorage.setItem('taskInbox.trackers', JSON.stringify(d.trackers||[]));
@@ -11841,21 +11967,63 @@ async function syncPullApply(force){
     localStorage.setItem('taskInbox.sites', JSON.stringify(d.sites||[]));
     localStorage.setItem('taskInbox.money', JSON.stringify(d.money||[]));
     localStorage.setItem('taskInbox.habits', JSON.stringify(d.habits||[]));
-    if (Array.isArray(d.cases) && (d.cases.length || !cases.length)) localStorage.setItem(CASES_KEY, JSON.stringify(d.cases));   // v66：追案看板也要跟雲端（v61 加進 push 卻沒加進 pull，她 10/27 抓到）；雲端 0 筆而本機有＝別台沒拉過案子就先推了，保留本機
-    else if (Array.isArray(d.cases) && cases.length) setTimeout(queueSyncPush, 1500);
+    let keepCases=false;
+    if (Array.isArray(d.cases) && (d.cases.length || !cases.length)) localStorage.setItem(CASES_KEY, JSON.stringify(d.cases));   // v66：雲端 0 筆而本機有＝別台沒拉過案子就先推了，保留本機
+    else if (Array.isArray(d.cases) && cases.length) keepCases=true;
     localStorage.setItem(CONTACT_KEY, JSON.stringify(d.contacts||[]));
     if (d.manuals) localStorage.setItem('taskInbox.manuals', JSON.stringify(d.manuals));
     if (d.stocks) localStorage.setItem('taskInbox.stocks', JSON.stringify(d.stocks));
     if (d.pomodoro) localStorage.setItem('taskInbox.pomo', JSON.stringify(d.pomodoro));
     if (d.diary) localStorage.setItem('taskInbox.diary', JSON.stringify(d.diary));
     if (d.settings && d.settings.cats) localStorage.setItem(SETTINGS_KEY, JSON.stringify(d.settings));
-    syncCfg.lastAt=Date.now(); saveSyncCfg();
-    location.reload();
-  }catch(e){ syncStatus('⚠️ 連不上雲端',false); }
+    syncReloadAll();
+    if (keepCases) setTimeout(queueSyncPush, 1500);
+    catSay('☁️ 接上另一台的更新了喵', 2600, 'happy');
+  }finally{ syncApplying=false; }
+}
+function syncReloadAll(){
+  loadSettings(); applyMascot();
+  load(); loadTrack(); loadCases(); loadNotes(); loadPB(); loadSites(); loadManuals(); loadMoney(); loadStocks(); loadHabits(); loadPomo(); loadDiary();
+  renderDatalist(); render();
+}
+// 合併：雲端有、本機沒有的補進來；同 id 以本機為準；settings 用本機。（兩台同時改到同一筆才會以本機為準，一般不會發生）
+function syncMergeRemote(d){
+  if (!d) return;
+  syncApplying=true;
+  try{
+    const union=(local, remote)=>{ const ids=new Set((local||[]).map(x=>x&&x.id)); (remote||[]).forEach(x=>{ if (x&&x.id&&!ids.has(x.id)){ local.push(x); ids.add(x.id); } }); return local; };
+    tasks=union(tasks, d.tasks); migrate();
+    rosters=union(rosters, d.rosters); trackers=union(trackers, d.trackers);
+    cases=union(cases, d.cases); notes=union(notes, d.notes); pbook=union(pbook, d.pbook);
+    sites=union(sites, d.sites); money=union(money, d.money); manuals=union(manuals, d.manuals);
+    diary=union(diary, d.diary); habits=union(habits, d.habits);
+    (d.contacts||[]).forEach(learnContact);
+    if (d.stocks){ union(stk.list, d.stocks.list); union(stk.watch, d.stocks.watch);
+      Object.entries(d.stocks.names||{}).forEach(([k,v])=>{ if(!(k in stk.names)) stk.names[k]=v; }); }
+    if (d.pomodoro){
+      Object.entries(d.pomodoro.log||{}).forEach(([d2,n2])=>{ pomoData.log[d2]=Math.max(pomoData.log[d2]||0, n2||0); });
+      const seen=new Set(pomoData.hist.map(h=>h.d+'|'+h.f+'|'+h.m));
+      (d.pomodoro.hist||[]).forEach(h=>{ const k=h.d+'|'+h.f+'|'+h.m; if(h&&h.d&&!seen.has(k)){ pomoData.hist.push(h); seen.add(k); } });
+      pomoData.hist.sort((a,b)=>(b.d||'').localeCompare(a.d||'')); pomoData.hist=pomoData.hist.slice(0,200);
+    }
+    save(); saveTrack(); saveCases(); loadCases(); saveNotes(); savePB(); saveSites(); saveMoney(); saveManuals(); saveDiary(); saveHabits(); saveStocks(); savePomo();
+    render();
+  }finally{ syncApplying=false; }
 }
 // 所有儲存動作之後，安靜排一次推送
 ['save','saveTrack','saveCases','saveNotes','savePB','saveSites','saveManuals','saveMoney','saveStocks','saveHabits','saveSettings','savePomo','saveDiary']   // v66：saveCases 補進去，看板上的改動才會自動推雲端
 .forEach(n=>{ const f=window[n]; if (typeof f==='function') window[n]=function(){ f.apply(this,arguments); queueSyncPush(); }; });
+// 回前景／喚醒／重新連線：有沒推的就推、沒有就檢查雲端
+function syncOnWake(){
+  const be=syncBackend(); if (!be) return;
+  const st=syncState(); if (!st.auto) return;
+  if (syncPendingRemote){ syncApplyPending(); return; }
+  if (st.dirty) syncPush(); else syncPullApply(false);
+}
+document.addEventListener('visibilitychange', ()=>{ if (document.visibilityState==='visible') syncOnWake(); });
+window.addEventListener('pageshow', e=>{ if (e.persisted) syncOnWake(); });
+window.addEventListener('online', syncOnWake);
+document.addEventListener('focusout', ()=>setTimeout(syncApplyPending, 300));
 // 🚀 首次安裝精靈：一鍵複製可直接用的 GAS 伺服器程式碼（與上面 push/pull 協定完全相容）
 let uiSyncWiz=false;
 const GAS_SYNC_CODE=[
@@ -11917,14 +12085,80 @@ function buildSyncWizard(){
   w.append(s1,s2,s3,warn);
   return w;
 }
-// 設定頁掛上同步卡
+function syncStatusLine(st){
+  const el=document.createElement('div'); el.id='syncStatus';
+  el.style.cssText='margin-top:8px;font-size:13.5px;font-weight:600;color:var(--sub);';
+  el.textContent= st.lastAt ? ('上次同步：'+new Date(st.lastAt).toLocaleString('zh-Hant')+(st.dirty?'　（有改動還沒推）':'')) : '尚未同步過';
+  return el;
+}
+function syncAutoTag(st, save){
+  const at=document.createElement('span'); at.className='memberTag'+(st.auto?' on':'');
+  at.textContent='自動同步：'+(st.auto?'開':'關');
+  at.onclick=()=>{ st.auto=!st.auto; save(); renderSettings(); };
+  return at;
+}
+// 設定頁掛上同步卡（這個網站版 ／ 個人 Google 版）
 const _rsForSync=renderSettings;
 renderSettings=function(){
   _rsForSync();
   const wrap=document.getElementById('settingsPane');
+  if (siteCfg.on===true){
+    // ── 後端 A：這個網站
+    const c=document.createElement('div'); c.className='trkCard';
+    c.innerHTML='<div class="trkHead"><span class="tTitle">☁️ 雲端同步（這個網站）</span></div>'
+      +'<div class="setNote">資料存在這個網站自己的資料庫（Cloudflare D1）。登入站台密碼就會同步：打開自動拉最新、修改後 3 秒自動推、分頁回前景也會檢查；'
+      +'兩台同時改會先合併再推，套用雲端前都自動留快照。換裝置只要開網址、輸站台密碼。</div>';
+    const r2=document.createElement('div'); r2.style.cssText='display:flex;gap:8px;flex-wrap:wrap;margin-top:8px;align-items:center;';
+    const bT=document.createElement('button'); bT.className='qbtn'; bT.textContent='🔌 測試連線';
+    bT.onclick=async()=>{ syncStatus('測試中…');
+      try{ const r=await siteBackend.get(); syncStatus('✅ 連線成功'+(r.data?'，雲端已有資料（'+new Date(r.updated).toLocaleString('zh-Hant')+'）':'，雲端還沒有資料'), true); }
+      catch(e){ syncStatus(e&&e.code==='login'?'⚠️ 登入已過期，請重新整理頁面輸入站台密碼':'⚠️ '+(e&&e.message||'連不上'), false); } };
+    const bU=document.createElement('button'); bU.className='qbtn'; bU.textContent='⬆ 立刻推上雲端'; bU.onclick=()=>syncPush();
+    const bD=document.createElement('button'); bD.className='qbtn'; bD.textContent='⬇ 用雲端覆蓋本機';
+    bD.title='把雲端資料整份拉下來取代本機（會先自動留快照）'; bD.onclick=()=>syncPullApply(true);
+    r2.append(bT,bU,bD, syncAutoTag(siteCfg, saveSiteCfg));
+    const bO=document.createElement('a'); bO.className='qbtn'; bO.href='/logout'; bO.textContent='🚪 登出這個網站'; bO.title='清掉這台瀏覽器的登入，下次開要再輸站台密碼'; bO.style.textDecoration='none';
+    r2.appendChild(bO);
+    c.appendChild(r2); c.appendChild(syncStatusLine(siteCfg));
+    wrap.appendChild(c);
+    // ── 搬家卡：把舊的個人 Google 同步資料拉下來合併進來（舊站不刪，資料先搬過來）
+    const m=document.createElement('div'); m.className='trkCard';
+    m.innerHTML='<div class="trkHead"><span class="tTitle">📦 雲端同步搬家（從舊的個人 Google 拉過來）</span></div>'
+      +'<div class="setNote">以前在 GitHub Pages 版設定的同步網址＋通行碼貼在這裡，按「拉過來合併」就把舊資料接進這個網站（同 id 以本機為準，不會蓋掉你在這裡已經做的）。拉完會自動推上這個網站的雲端；舊的網站與雲端硬碟檔不會被動到。</div>';
+    const r1=document.createElement('div'); r1.style.cssText='display:flex;gap:8px;flex-wrap:wrap;margin-top:8px;';
+    const u=document.createElement('input'); u.className='miniInput'; u.style.cssText='flex:1;min-width:260px;';
+    u.placeholder='舊的同步網址（https://script.google.com/macros/s/…/exec）'; u.value=syncCfg.url;
+    u.onchange=()=>{ syncCfg.url=u.value.trim(); saveSyncCfg(); };
+    const t=document.createElement('input'); t.className='miniInput'; t.type='password'; t.style.width='140px';
+    t.placeholder='通行碼'; t.value=syncCfg.token;
+    t.onchange=()=>{ syncCfg.token=t.value.trim(); saveSyncCfg(); };
+    r1.append(u,t); m.appendChild(r1);
+    const r3=document.createElement('div'); r3.style.cssText='display:flex;gap:8px;flex-wrap:wrap;margin-top:8px;align-items:center;';
+    const bM=document.createElement('button'); bM.className='qbtn'; bM.textContent='📦 拉過來合併';
+    bM.onclick=async()=>{
+      if (!gasBackend.ready()){ syncStatus('⚠️ 先填舊的同步網址與通行碼', false); return; }
+      syncStatus('📦 從舊的個人 Google 拉資料中…');
+      try{
+        const r=await gasBackend.get();
+        if (!r.data){ syncStatus('舊的雲端沒有資料檔', false); return; }
+        takeSnapshot(false);
+        const before=SNAP_DATA_KEYS.reduce((a,k)=>a+((buildBackup()[k]||[]).length||0),0);
+        syncMergeRemote(r.data);
+        const after=SNAP_DATA_KEYS.reduce((a,k)=>a+((buildBackup()[k]||[]).length||0),0);
+        siteCfg.dirty=true; saveSiteCfg(); renderSettings();
+        syncStatus('✅ 搬進來 '+(after-before)+' 筆（同 id 以本機為準），正在推上這個網站…', true);
+        catSay('📦 舊資料搬進來了喵！', 2800, 'happy');
+        await syncPush();
+      }catch(e){ syncStatus('⚠️ 拉不到：網址對嗎？通行碼對嗎？（'+(e&&e.message||'')+'）', false); }
+    };
+    r3.appendChild(bM); m.appendChild(r3);
+    wrap.appendChild(m);
+    return;
+  }
+  // ── 後端 B：個人 Google（原本的卡）
   const c=document.createElement('div'); c.className='trkCard';
   c.innerHTML='<div class="trkHead"><span class="tTitle">☁️ 雲端同步（個人 Google）</span></div>'
-    +'<div class="setNote">貼上你「同步小幫手」的網址與通行碼。開啟後：打開工具自動拉最新、修改後自動推上去；套用雲端資料前都會自動留快照。</div>';
+    +'<div class="setNote">貼上你「同步小幫手」的網址與通行碼。開啟後：打開工具自動拉最新、修改後自動推上去、分頁回前景也會檢查；兩台同時改會先合併再推；套用雲端資料前都會自動留快照。</div>';
   // 🚀 第一次用？展開三步驟安裝精靈（含一鍵複製 GAS 程式碼）
   const wizBtn=document.createElement('button'); wizBtn.className='qbtn'+(uiSyncWiz?' on':'');
   wizBtn.style.marginTop='8px';
@@ -11943,7 +12177,7 @@ renderSettings=function(){
   const r2=document.createElement('div'); r2.style.cssText='display:flex;gap:8px;flex-wrap:wrap;margin-top:8px;align-items:center;';
   const bT=document.createElement('button'); bT.className='qbtn'; bT.textContent='🔌 測試連線';
   bT.onclick=async()=>{ syncStatus('測試中…');
-    try{ const r=await syncCall({action:'pull'});
+    try{ const r=await gasBackend.call({action:'pull'});
       syncStatus(r.ok?('✅ 連線成功'+(r.data?'，雲端已有資料':'，雲端還沒有資料檔')):'⚠️ '+(r.err||'失敗'), r.ok);
     }catch(e){ syncStatus('⚠️ 連不上：網址對嗎？部署是選「任何人」嗎？',false); } };
   const bU=document.createElement('button'); bU.className='qbtn'; bU.textContent='⬆ 立刻推上雲端';
@@ -11951,10 +12185,7 @@ renderSettings=function(){
   const bD=document.createElement('button'); bD.className='qbtn'; bD.textContent='⬇ 用雲端覆蓋本機';
   bD.title='把雲端資料整份拉下來取代本機（會先自動留快照）';
   bD.onclick=()=>syncPullApply(true);
-  const at=document.createElement('span'); at.className='memberTag'+(syncCfg.auto?' on':'');
-  at.textContent='自動同步：'+(syncCfg.auto?'開':'關');
-  at.onclick=()=>{ syncCfg.auto=!syncCfg.auto; saveSyncCfg(); renderSettings(); };
-  r2.append(bT,bU,bD,at);
+  r2.append(bT,bU,bD, syncAutoTag(syncCfg, saveSyncCfg));
   // 📱 安裝連結：把同步設定夾帶在網址裡——換手機/重加主畫面/開新瀏覽器，開這條連結就自動設定好，不用再貼
   if (/^https?:$/.test(location.protocol)){
     const bL=document.createElement('button'); bL.className='qbtn'; bL.textContent='📱 複製安裝連結';
@@ -11966,11 +12197,7 @@ renderSettings=function(){
     };
     r2.appendChild(bL);
   }
-  c.appendChild(r2);
-  const st=document.createElement('div'); st.id='syncStatus';
-  st.style.cssText='margin-top:8px;font-size:13.5px;font-weight:600;color:var(--sub);';
-  st.textContent= syncCfg.url ? (syncCfg.lastAt?('上次同步：'+new Date(syncCfg.lastAt).toLocaleString('zh-Hant')):'尚未同步過') : '尚未設定';
-  c.appendChild(st);
+  c.appendChild(r2); c.appendChild(syncStatusLine(syncCfg));
   wrap.appendChild(c);
 };
 // 📱 安裝連結進場：網址帶 #sync=網址|通行碼 → 自動完成同步設定（新手機/重加主畫面不用重貼）
@@ -11979,13 +12206,27 @@ try{
   if (hm){
     const nu=decodeURIComponent(hm[1]), nt=decodeURIComponent(hm[2]);
     const changed=(syncCfg.url!==nu || syncCfg.token!==nt);
-    syncCfg.url=nu; syncCfg.token=nt; syncCfg.auto=true; saveSyncCfg();
+    syncCfg.url=nu; syncCfg.token=nt; syncCfg.auto=true; if (changed) syncCfg.seen=0; saveSyncCfg();
     history.replaceState(null,'',location.pathname+location.search);   // 含通行碼的部分立刻從網址列拿掉
     if (changed) setTimeout(()=>catSay('☁️ 雲端同步設定好了！正在幫你拉資料…',3600,'happy'), 600);
   }
 }catch(e){}
-// 開啟工具 1 秒後自動檢查雲端（雲端較新才套用）
-if (syncCfg.url && syncCfg.auto) setTimeout(()=>syncPullApply(false), 1000);
+// 開站：先探測這個網站有沒有 /api/sync（Cloudflare 版才有；GitHub Pages 會 404、檔案開不探），再決定走哪個後端、然後檢查雲端
+(async function syncBoot(){
+  if (/^https?:$/.test(location.protocol)){
+    try{
+      const ac=new AbortController(); const timer=setTimeout(()=>ac.abort(), 6000);
+      const res=await fetch(SITE_API, {method:'GET', cache:'no-store', signal:ac.signal}); clearTimeout(timer);
+      let on=false;
+      if (res.status===401) on=true;   // 有閘門＝這站有同步（cookie 過期時會走到這）
+      else { const ct=res.headers.get('content-type')||''; if (ct.includes('json')){ const j=await res.json(); on=j&&j.site==='catlendar'; } }
+      if (siteCfg.on!==on){ siteCfg.on=on; saveSiteCfg(); if (module==='settings') renderSettings(); }
+    }catch(e){ /* 連不上：沿用上次探測結果 */ }
+  } else if (siteCfg.on!==false){ siteCfg.on=false; saveSiteCfg(); }
+  const be=syncBackend(); if (!be) return;
+  const st=syncState();
+  if (st.auto) setTimeout(()=>{ if (st.dirty) syncPush(); else syncPullApply(false); }, 800);
+})();
 
 /* ⚙️ 設定頁分層收合：每張卡點標題展開/收合，狀態記住（預設只開功能開關，頁面瞬間清爽） */
 const _rsForFold=renderSettings;
